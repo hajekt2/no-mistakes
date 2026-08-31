@@ -139,6 +139,11 @@ type GlobalConfig struct {
 	// which model runs with the operator's credentials, so no pushed branch may
 	// set it.
 	AgentConfig map[string]agentcfg.Profile `yaml:"agent_config"`
+	// Invocations selects an explicit harness plus optional model/effort profile
+	// for a pipeline duty. It is global-only like AgentConfig: both the process
+	// and model run with the operator's credentials. Keeping it top-level avoids
+	// pretending a route that selects codex belongs to agent_config.pi.
+	Invocations map[string]AgentInvocation `yaml:"-"`
 	// WorktreeRoots places a repository's pipeline run worktrees under a
 	// directory the operator chose instead of the default
 	// <NM_HOME>/worktrees/<repoID>. Keys are registered checkout paths
@@ -186,33 +191,34 @@ type GlobalConfig struct {
 
 // globalConfigRaw is the on-disk YAML representation with duration as string.
 type globalConfigRaw struct {
-	Agent                   agentList                  `yaml:"agent"`
-	ACPXPath                string                     `yaml:"acpx_path"`
-	ForgejoAXIPath          string                     `yaml:"forgejo_axi_path"`
-	ACPRegistryOverrides    map[string]string          `yaml:"acp_registry_overrides"`
-	AgentPathOverride       map[string]string          `yaml:"agent_path_override"`
-	AgentArgsOverride       map[string][]string        `yaml:"agent_args_override"`
-	AgentConfig             map[string]agentProfileRaw `yaml:"agent_config"`
-	WorktreeRoots           map[string]string          `yaml:"worktree_roots"`
-	CITimeout               string                     `yaml:"ci_timeout"`
-	DaemonConnectTimeout    string                     `yaml:"daemon_connect_timeout"`
-	BranchSyncRemoteTimeout string                     `yaml:"branch_sync_remote_timeout"`
-	GateReconcileInterval   string                     `yaml:"gate_reconcile_interval"`
-	GateReconcileTimeout    string                     `yaml:"gate_reconcile_timeout"`
-	BabysitTimeout          string                     `yaml:"babysit_timeout"`
-	StepQuietWarning        string                     `yaml:"step_quiet_warning"`
-	AgentTimeout            string                     `yaml:"agent_timeout"`
-	ReviewAgentTimeout      string                     `yaml:"review_agent_timeout"`
-	TestAgentTimeout        string                     `yaml:"test_agent_timeout"`
-	LogLevel                string                     `yaml:"log_level"`
-	SessionReuse            *bool                      `yaml:"session_reuse"`
-	AutoFix                 AutoFixRaw                 `yaml:"auto_fix"`
-	CI                      CIRaw                      `yaml:"ci"`
-	Commit                  CommitRaw                  `yaml:"commit"`
-	Intent                  IntentRaw                  `yaml:"intent"`
-	Test                    TestRaw                    `yaml:"test"`
-	Eval                    EvalRaw                    `yaml:"eval"`
-	ForgeProfiles           ForgeProfiles              `yaml:"forge_profiles"`
+	Agent                   agentList                     `yaml:"agent"`
+	ACPXPath                string                        `yaml:"acpx_path"`
+	ForgejoAXIPath          string                        `yaml:"forgejo_axi_path"`
+	ACPRegistryOverrides    map[string]string             `yaml:"acp_registry_overrides"`
+	AgentPathOverride       map[string]string             `yaml:"agent_path_override"`
+	AgentArgsOverride       map[string][]string           `yaml:"agent_args_override"`
+	AgentConfig             map[string]agentProfileRaw    `yaml:"agent_config"`
+	Invocations             map[string]agentInvocationRaw `yaml:"invocations"`
+	WorktreeRoots           map[string]string             `yaml:"worktree_roots"`
+	CITimeout               string                        `yaml:"ci_timeout"`
+	DaemonConnectTimeout    string                        `yaml:"daemon_connect_timeout"`
+	BranchSyncRemoteTimeout string                        `yaml:"branch_sync_remote_timeout"`
+	GateReconcileInterval   string                        `yaml:"gate_reconcile_interval"`
+	GateReconcileTimeout    string                        `yaml:"gate_reconcile_timeout"`
+	BabysitTimeout          string                        `yaml:"babysit_timeout"`
+	StepQuietWarning        string                        `yaml:"step_quiet_warning"`
+	AgentTimeout            string                        `yaml:"agent_timeout"`
+	ReviewAgentTimeout      string                        `yaml:"review_agent_timeout"`
+	TestAgentTimeout        string                        `yaml:"test_agent_timeout"`
+	LogLevel                string                        `yaml:"log_level"`
+	SessionReuse            *bool                         `yaml:"session_reuse"`
+	AutoFix                 AutoFixRaw                    `yaml:"auto_fix"`
+	CI                      CIRaw                         `yaml:"ci"`
+	Commit                  CommitRaw                     `yaml:"commit"`
+	Intent                  IntentRaw                     `yaml:"intent"`
+	Test                    TestRaw                       `yaml:"test"`
+	Eval                    EvalRaw                       `yaml:"eval"`
+	ForgeProfiles           ForgeProfiles                 `yaml:"forge_profiles"`
 }
 
 // ForgeProfile selects one isolated provider CLI configuration directory.
@@ -551,6 +557,7 @@ type Config struct {
 	AgentPathOverride     map[string]string
 	AgentArgsOverride     map[string][]string
 	AgentConfig           map[string]agentcfg.Profile
+	Invocations           map[string]AgentInvocation
 	CITimeout             time.Duration
 	StepQuietWarning      time.Duration
 	AgentTimeout          time.Duration
@@ -884,6 +891,19 @@ log_level: info
 #   opencode:
 #     model: openai/gpt-5
 #
+# Select a different harness and profile for review or review-fix (optional,
+# global only). Omitted model/effort fields inherit agent_config for the named
+# harness. An explicit route does not silently fall back to another harness.
+# invocations:
+#   review:
+#     agent: pi
+#     model: openrouter/z-ai/glm-5.3-flash
+#     effort: high
+#   review-fix:
+#     agent: codex
+#     model: gpt-5.6-sol
+#     effort: medium
+#
 # Extra native agent CLI flags (optional, global only)
 # Codex service_tier controls speed/priority; model_reasoning_effort controls reasoning depth.
 # A flag here always wins over the same knob in agent_config, so an existing
@@ -1080,7 +1100,7 @@ func (c *Config) ResolveAgent(ctx context.Context, lookPath func(string) (string
 			}
 			c.Agent = name
 			c.Agents = []types.AgentName{name}
-			return nil
+			return c.resolveInvocationAgents(ctx, lookPath)
 		}
 		name, ok, probe, err := c.resolveConfiguredAgent(ctx, c.Agent, lookPath)
 		if err != nil {
@@ -1091,7 +1111,7 @@ func (c *Config) ResolveAgent(ctx context.Context, lookPath func(string) (string
 		}
 		c.Agent = name
 		c.Agents = []types.AgentName{name}
-		return nil
+		return c.resolveInvocationAgents(ctx, lookPath)
 	}
 
 	resolved, err := c.resolveAgentList(ctx, candidates, lookPath)
@@ -1100,6 +1120,26 @@ func (c *Config) ResolveAgent(ctx context.Context, lookPath func(string) (string
 	}
 	c.Agent = resolved[0]
 	c.Agents = resolved
+	return c.resolveInvocationAgents(ctx, lookPath)
+}
+
+// resolveInvocationAgents verifies every explicitly routed harness during
+// pipeline setup, before any step starts. Authentication cannot be proven here
+// without making a provider request, but missing binaries and unsupported ACP
+// commands fail early with the exact invocation key.
+func (c *Config) resolveInvocationAgents(ctx context.Context, lookPath func(string) (string, error)) error {
+	for _, purpose := range c.AgentInvocationPurposes() {
+		route := c.Invocations[purpose]
+		name, ok, probe, err := c.resolveConfiguredAgent(ctx, route.Agent, lookPath)
+		if err != nil {
+			return fmt.Errorf("resolve invocations.%s agent %q: %w", purpose, route.Agent, err)
+		}
+		if !ok {
+			return fmt.Errorf("invocations.%s agent %q is not runnable (looked for: %s); install it or choose a runnable agent before starting the pipeline", purpose, route.Agent, probe)
+		}
+		route.Agent = name
+		c.Invocations[purpose] = route
+	}
 	return nil
 }
 
@@ -1377,12 +1417,58 @@ func (c *Config) AgentProfileFor(name types.AgentName) agentcfg.Profile {
 	return c.AgentConfig[string(name)]
 }
 
+// AgentInvocation is the resolved global route for one pipeline duty. Profile
+// is already overlaid on agent_config.<agent>, so callers construct the named
+// harness through agent.NewWithOptions without reimplementing precedence.
+type AgentInvocation struct {
+	Agent   types.AgentName
+	Profile agentcfg.Profile
+}
+
+// AgentInvocationFor returns the explicit route for purpose. An absent route
+// means the existing configured agent or fallback list remains authoritative.
+func (c *Config) AgentInvocationFor(purpose string) (AgentInvocation, bool) {
+	route, ok := c.Invocations[purpose]
+	return route, ok
+}
+
+// AgentInvocationPurposes returns the configured invocation routes in stable
+// order across every selected harness.
+func (c *Config) AgentInvocationPurposes() []string {
+	purposes := make([]string, 0, len(c.Invocations))
+	for purpose := range c.Invocations {
+		purposes = append(purposes, purpose)
+	}
+	sort.Strings(purposes)
+	return purposes
+}
+
 // agentProfileRaw is the on-disk YAML shape of one agent_config entry. Effort
 // is a string here so an invalid level is reported as a config error naming the
 // valid vocabulary rather than decoding into a value no harness accepts.
 type agentProfileRaw struct {
 	Model  string `yaml:"model"`
 	Effort string `yaml:"effort"`
+}
+
+type agentInvocationRaw struct {
+	Agent  types.AgentName `yaml:"agent"`
+	Model  string          `yaml:"model"`
+	Effort string          `yaml:"effort"`
+}
+
+var supportedAgentInvocationPurposes = map[string]struct{}{
+	"review":     {},
+	"review-fix": {},
+}
+
+func supportedAgentInvocationPurposeNames() []string {
+	names := make([]string, 0, len(supportedAgentInvocationPurposes))
+	for name := range supportedAgentInvocationPurposes {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // parseAgentConfig validates the agent_config map and resolves it to
@@ -1404,15 +1490,43 @@ func parseAgentConfig(raw map[string]agentProfileRaw) (map[string]agentcfg.Profi
 		if err := agentcfg.Validate(agentName, profile); err != nil {
 			return nil, fmt.Errorf("invalid agent_config.%s: %w", name, err)
 		}
-		if profile.IsZero() {
-			continue
+		if !profile.IsZero() {
+			profiles[name] = profile
 		}
-		profiles[name] = profile
 	}
 	if len(profiles) == 0 {
 		return nil, nil
 	}
 	return profiles, nil
+}
+
+func parseAgentInvocations(raw map[string]agentInvocationRaw, profiles map[string]agentcfg.Profile) (map[string]AgentInvocation, error) {
+	invocations := make(map[string]AgentInvocation, len(raw))
+	for purpose, entry := range raw {
+		if _, ok := supportedAgentInvocationPurposes[purpose]; !ok {
+			return nil, fmt.Errorf("invalid invocations purpose %q (valid: %s)", purpose, strings.Join(supportedAgentInvocationPurposeNames(), ", "))
+		}
+		if entry.Agent == "" {
+			return nil, fmt.Errorf("invalid invocations.%s: agent is required", purpose)
+		}
+		if !agentcfg.Known(entry.Agent) {
+			return nil, fmt.Errorf("invalid invocations.%s.agent %q (valid: %s, cursor, acp:<target>)", purpose, entry.Agent, strings.Join(agentNamesText(agentcfg.Agents()), ", "))
+		}
+		effort, err := agentcfg.ParseEffort(entry.Effort)
+		if err != nil {
+			return nil, fmt.Errorf("invalid invocations.%s: %w", purpose, err)
+		}
+		override := agentcfg.Profile{Model: strings.TrimSpace(entry.Model), Effort: effort}
+		effective := agentcfg.Overlay(profiles[string(entry.Agent)], override)
+		if err := agentcfg.Validate(entry.Agent, effective); err != nil {
+			return nil, fmt.Errorf("invalid invocations.%s: %w", purpose, err)
+		}
+		invocations[purpose] = AgentInvocation{Agent: entry.Agent, Profile: effective}
+	}
+	if len(invocations) == 0 {
+		return nil, nil
+	}
+	return invocations, nil
 }
 
 func agentNamesText(names []types.AgentName) []string {
@@ -1850,6 +1964,13 @@ func LoadGlobalFromBytes(data []byte) (*GlobalConfig, error) {
 			return nil, err
 		}
 		cfg.AgentConfig = profiles
+	}
+	if raw.Invocations != nil {
+		invocations, err := parseAgentInvocations(raw.Invocations, cfg.AgentConfig)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Invocations = invocations
 	}
 	if raw.WorktreeRoots != nil {
 		if err := ValidateWorktreeRoots(raw.WorktreeRoots); err != nil {
@@ -2594,19 +2715,20 @@ func Merge(global *GlobalConfig, repo *RepoConfig) *Config {
 	}
 
 	cfg := &Config{
-		Agent:                 global.Agent,
-		Agents:                copyAgents(global.Agents),
-		ACPXPath:              global.ACPXPath,
-		ForgejoAXIPath:        global.ForgejoAXIPath,
-		ACPRegistryOverrides:  global.ACPRegistryOverrides,
-		AgentPathOverride:     global.AgentPathOverride,
-		AgentArgsOverride:     global.AgentArgsOverride,
-		AgentConfig:           global.AgentConfig,
-		CITimeout:             global.CITimeout,
-		StepQuietWarning:      global.StepQuietWarning,
-		AgentTimeout:          global.AgentTimeout,
-		ReviewAgentTimeout:    global.ReviewAgentTimeout,
-		TestAgentTimeout:      global.TestAgentTimeout,
+		Agent:                global.Agent,
+		Agents:               copyAgents(global.Agents),
+		ACPXPath:             global.ACPXPath,
+		ForgejoAXIPath:       global.ForgejoAXIPath,
+		ACPRegistryOverrides: global.ACPRegistryOverrides,
+		AgentPathOverride:    global.AgentPathOverride,
+		AgentArgsOverride:    global.AgentArgsOverride,
+		AgentConfig:          global.AgentConfig,
+		Invocations:          global.Invocations,
+		CITimeout:            global.CITimeout,
+		StepQuietWarning:     global.StepQuietWarning,
+		AgentTimeout:         global.AgentTimeout,
+		ReviewAgentTimeout:   global.ReviewAgentTimeout,
+		TestAgentTimeout:     global.TestAgentTimeout,
 		GateReconcileInterval: global.GateReconcileInterval,
 		GateReconcileTimeout:  global.GateReconcileTimeout,
 		LogLevel:              global.LogLevel,
