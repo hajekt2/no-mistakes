@@ -1471,6 +1471,29 @@ sleep 30
 	}
 }
 
+func TestPiAgent_LocalStartupTimeoutStopsBusyChild(t *testing.T) {
+	dir := t.TempDir()
+	bin := writeFakePi(t, dir, `#!/bin/sh
+while :; do :; done
+`, strings.Join([]string{
+		"@echo off",
+		":loop",
+		"goto loop",
+	}, "\r\n"))
+
+	pa := &piAgent{bin: bin, localStartupTimeout: 100 * time.Millisecond}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	started := time.Now()
+	_, err := pa.Run(ctx, RunOpts{Prompt: "review", CWD: dir})
+	if err == nil || !errors.Is(err, errPiLocalStartupTimeout) {
+		t.Fatalf("Run error = %v, want local startup timeout", err)
+	}
+	if elapsed := time.Since(started); elapsed > 5*time.Second {
+		t.Fatalf("busy child was not stopped after %s, want a bounded failure", elapsed)
+	}
+}
+
 func TestPiParser_RejectsOversizedJSONEvent(t *testing.T) {
 	line := strings.Repeat("x", maxPiEventBytes+1)
 	err := (&piParser{}).parse(context.Background(), strings.NewReader(line))
