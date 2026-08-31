@@ -115,7 +115,7 @@ func TestNewPipelineAgent_OptOut_RefusesInvalidInvocationRouteWithRouteIdentity(
 		},
 	}
 
-	_, err := newPipelineAgent(context.Background(), cfg, t.TempDir(), fakeLookPath, runenv.Overlay{})
+	_, err := newPipelineAgent(context.Background(), cfg, t.TempDir(), t.TempDir(), fakeLookPath, runenv.Overlay{})
 	if err == nil {
 		t.Fatal("an unverified invocation route must be refused under opt-out")
 	}
