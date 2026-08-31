@@ -173,7 +173,7 @@ func (m *RunManager) prepareRecoveredRun(ctx context.Context, run *db.Run) (*rec
 	if err != nil {
 		return nil, fmt.Errorf("resolve forge profile: %w", err)
 	}
-	ag, err := newPipelineAgent(ctx, cfg, m.paths.EvidenceRoot(cfg.Test.Evidence.LocalRoot), exec.LookPath, forgeEnvironment(forgeCtx))
+	ag, err := newPipelineAgent(ctx, cfg, m.paths.EvidenceRoot(cfg.Test.Evidence.LocalRoot), workDir, exec.LookPath, forgeEnvironment(forgeCtx))
 	if err != nil {
 		return nil, err
 	}
@@ -256,14 +256,14 @@ func (m *RunManager) loadRecoveredConfig(ctx context.Context, run *db.Run, repo 
 	return cfg, nil
 }
 
-func newPipelineAgent(ctx context.Context, cfg *config.Config, evidenceRoot string, lookPath func(string) (string, error), environment runenv.Overlay) (agent.Agent, error) {
+func newPipelineAgent(ctx context.Context, cfg *config.Config, evidenceRoot, workDir string, lookPath func(string) (string, error), environment runenv.Overlay) (agent.Agent, error) {
 	if steps.IsDemoMode() {
 		return agent.NewNoop(), nil
 	}
 	if err := cfg.ResolveAgent(ctx, lookPath); err != nil {
 		return nil, err
 	}
-	ag, err := newResolvedPipelineAgent(cfg, evidenceRoot, environment)
+	ag, err := newResolvedPipelineAgent(ctx, cfg, evidenceRoot, workDir, environment)
 	if err != nil {
 		return nil, err
 	}
@@ -282,19 +282,19 @@ func newPipelineAgent(ctx context.Context, cfg *config.Config, evidenceRoot stri
 // newResolvedPipelineAgent builds the default roster and any configured
 // invocation routes after ResolveAgent has selected and verified the binaries.
 // Both fresh and recovered run paths use it so their routing cannot drift.
-func newResolvedPipelineAgent(cfg *config.Config, evidenceRoot string, environment runenv.Overlay) (agent.Agent, error) {
+func newResolvedPipelineAgent(ctx context.Context, cfg *config.Config, evidenceRoot, workDir string, environment runenv.Overlay) (agent.Agent, error) {
 	agents := cfg.Agents
 	if len(agents) == 0 {
 		agents = []types.AgentName{cfg.Agent}
 	}
-	defaultAgent, err := newPipelineAgentSet(cfg, agents, evidenceRoot, environment)
+	defaultAgent, err := newPipelineAgentSet(ctx, cfg, agents, evidenceRoot, workDir, environment)
 	if err != nil {
 		return nil, err
 	}
 	routes := make(map[string]agent.Agent)
 	for _, purpose := range cfg.AgentInvocationPurposes() {
 		route, _ := cfg.AgentInvocationFor(purpose)
-		routed, routeErr := newPipelineAgentForProfile(cfg, route.Agent, route.Profile, evidenceRoot, environment)
+		routed, routeErr := newPipelineAgentForProfile(ctx, cfg, route.Agent, route.Profile, evidenceRoot, workDir, environment)
 		if routeErr != nil {
 			_ = defaultAgent.Close()
 			for _, existing := range routes {
@@ -316,10 +316,10 @@ func newResolvedPipelineAgent(cfg *config.Config, evidenceRoot string, environme
 	return agent.NewInvocationRouter(defaultAgent, routes), nil
 }
 
-func newPipelineAgentSet(cfg *config.Config, agents []types.AgentName, evidenceRoot string, environment runenv.Overlay) (agent.Agent, error) {
+func newPipelineAgentSet(ctx context.Context, cfg *config.Config, agents []types.AgentName, evidenceRoot, workDir string, environment runenv.Overlay) (agent.Agent, error) {
 	created := make([]agent.Agent, 0, len(agents))
 	for _, name := range agents {
-		next, err := newPipelineAgentForProfile(cfg, name, cfg.AgentProfileFor(name), evidenceRoot, environment)
+		next, err := newPipelineAgentForProfile(ctx, cfg, name, cfg.AgentProfileFor(name), evidenceRoot, workDir, environment)
 		if err != nil {
 			for _, existing := range created {
 				_ = existing.Close()
@@ -331,7 +331,7 @@ func newPipelineAgentSet(cfg *config.Config, agents []types.AgentName, evidenceR
 	return agent.NewFallback(created), nil
 }
 
-func newPipelineAgentForProfile(cfg *config.Config, name types.AgentName, profile agentcfg.Profile, evidenceRoot string, environment runenv.Overlay) (agent.Agent, error) {
+func newPipelineAgentForProfile(ctx context.Context, cfg *config.Config, name types.AgentName, profile agentcfg.Profile, evidenceRoot, workDir string, environment runenv.Overlay) (agent.Agent, error) {
 	next, err := agent.NewWithOptions(name, cfg.AgentPathFor(name), cfg.AgentArgsFor(name), agent.Options{
 		ACPRegistryOverrides:   cfg.ACPRegistryOverrides,
 		DisableProjectSettings: cfg.DisableProjectSettings,
@@ -340,6 +340,10 @@ func newPipelineAgentForProfile(cfg *config.Config, name types.AgentName, profil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create agent %s: %w", name, err)
+	}
+	if err := agent.ValidateConfiguration(ctx, next, workDir); err != nil {
+		_ = next.Close()
+		return nil, fmt.Errorf("validate agent %s configuration: %w", name, err)
 	}
 	return agent.WithSteering(next, evidenceRoot), nil
 }
@@ -1107,7 +1111,7 @@ func (m *RunManager) startRunWithIntentSource(ctx context.Context, repo *db.Repo
 			trackStartFailure("resolve_agent")
 			return "", err
 		}
-		ag, err = newResolvedPipelineAgent(cfg, m.paths.EvidenceRoot(cfg.Test.Evidence.LocalRoot), forgeEnvironment(forgeCtx))
+		ag, err = newResolvedPipelineAgent(ctx, cfg, m.paths.EvidenceRoot(cfg.Test.Evidence.LocalRoot), wtDir, forgeEnvironment(forgeCtx))
 		if err != nil {
 			m.db.UpdateRunError(run.ID, err.Error())
 			trackStartFailure("create_agent")
